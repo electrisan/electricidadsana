@@ -186,39 +186,46 @@ function sndPill(){const el=$('#snd'),ok=outMode==='compat'?sndTouched:(AC&&AC.s
 setInterval(sndPill,1000);
 const WAVES=['square','triangle','sawtooth','sine'];
 const wavCache=new Map();
-function toneWav(f,ms,wave,vol,flat,f2){
-  f2=f2||0; const key=Math.round(f)+'|'+ms+'|'+wave+'|'+vol.toFixed(2)+'|'+flat+'|'+Math.round(f2);
+/* WAV de un grupo de tonos mezclados (capas y notas seguidas en un solo fichero). n = [dt, f, ms, onda, vol, sost, f2], dt desde el inicio. */
+const nKey=n=>n[0]+'|'+Math.round(n[1])+'|'+n[2]+'|'+n[3]+'|'+(+n[4]).toFixed(2)+'|'+n[5]+'|'+Math.round(n[6]||0);
+function mixWav(list){
+  const key=list.map(nKey).join(';');
   let url=wavCache.get(key); if(url) return url;
-  const sr=22050,n=Math.max(1,Math.floor(sr*ms/1000)),b=new ArrayBuffer(44+n*2),v=new DataView(b);
-  const w=(o,str)=>{for(let i=0;i<str.length;i++)v.setUint8(o+i,str.charCodeAt(i));};
-  w(0,'RIFF');v.setUint32(4,36+n*2,true);w(8,'WAVEfmt ');v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);
-  v.setUint32(24,sr,true);v.setUint32(28,sr*2,true);v.setUint16(32,2,true);v.setUint16(34,16,true);w(36,'data');v.setUint32(40,n*2,true);
-  const amp=Math.min(1,vol*2.6); let ph=0, lf=0xACE1, nz=1;
-  for(let i=0;i<n;i++){
-    const fi=f2>0?f*Math.pow(f2/f,i/n):f, d=fi/sr; ph+=d; if(ph>=1){ ph-=Math.floor(ph); if(wave===4){ lf=(lf>>1)^(-(lf&1)&0xB400); nz=(lf&1)?1:-1; } }
-    const x=wave===4?nz:wave===1?(ph<.5?4*ph-1:3-4*ph):wave===2?2*ph-1:wave===3?Math.sin(2*Math.PI*ph):(ph<.5?1:-1);
-    const env=flat?Math.min(1,i/(sr*.01),(n-i)/(sr*.02)):Math.exp(-6.9*i/n)*Math.min(1,(n-i)/60);
-    v.setInt16(44+i*2,x*amp*env*30000,true);
+  const sr=22050; let N=1; for(const q of list) N=Math.max(N,Math.floor(sr*(q[0]+q[2])/1000)+1);
+  const acc=new Float32Array(N);
+  for(const [dt,f,ms,wave,vol,flat,f2] of list){
+    const o=Math.floor(sr*dt/1000), n=Math.max(1,Math.floor(sr*ms/1000)), amp=Math.min(1,vol*2.6), r=f2>0?Math.pow(f2/f,1/n):1;
+    let ph=0, lf=0xACE1, nz=1, fi=f;
+    for(let i=0;i<n&&o+i<N;i++){
+      ph+=fi/sr; fi*=r; if(ph>=1){ ph-=Math.floor(ph); if(wave===4){ lf=(lf>>1)^(-(lf&1)&0xB400); nz=(lf&1)?1:-1; } }
+      const x=wave===4?nz:wave===1?(ph<.5?4*ph-1:3-4*ph):wave===2?2*ph-1:wave===3?Math.sin(2*Math.PI*ph):(ph<.5?1:-1);
+      const env=flat?Math.min(1,i/(sr*.01),(n-i)/(sr*.02)):Math.exp(-6.9*i/n)*Math.min(1,(n-i)/60);
+      acc[o+i]+=x*amp*env;
+    }
   }
+  const b=new ArrayBuffer(44+N*2),v=new DataView(b);
+  const w=(o,str)=>{for(let i=0;i<str.length;i++)v.setUint8(o+i,str.charCodeAt(i));};
+  w(0,'RIFF');v.setUint32(4,36+N*2,true);w(8,'WAVEfmt ');v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);
+  v.setUint32(24,sr,true);v.setUint32(28,sr*2,true);v.setUint16(32,2,true);v.setUint16(34,16,true);w(36,'data');v.setUint32(40,N*2,true);
+  for(let i=0;i<N;i++) v.setInt16(44+i*2,Math.max(-1,Math.min(1,acc[i]))*30000,true);
   url=URL.createObjectURL(new Blob([b],{type:'audio/wav'}));
-  // caché acotada: al llenarse se suelta la más antigua (antes, pasados 300 sonidos distintos, cada pitido era un blob nuevo sin liberar)
+  // caché acotada: al llenarse se suelta la más antigua
   if(wavCache.size>=400){ const old=wavCache.keys().next().value; URL.revokeObjectURL(wavCache.get(old)); wavCache.delete(old); }
   wavCache.set(key,url);
-  if(!wavPre){ wavSeen.set(key,[f,ms,wave,vol,flat,f2]); wavSaveSoon(); }
+  if(!wavPre){ wavSeen.set(key,list); wavSaveSoon(); }
   return url;
 }
-/* WAV al arrancar (W3): los pitidos que ya han sonado en este navegador se guardan y, al cargar con la salida «compat»,
-   se generan en ratos libres (lotes de ≤ 6 ms) antes de que el juego los pida: así no se generan dentro de cb_tick.
-   El sonido es el mismo; lo nuevo que aún no ha sonado nunca se genera al momento, como antes. */
+/* WAV al arrancar (W3): los grupos que ya han sonado en este navegador se guardan y, al cargar con la salida «compat»,
+   se generan en ratos libres (lotes de ≤ 6 ms) antes de que el juego los pida: así no se generan dentro de cb_tick. */
 const wavSeen=new Map(); let wavPre=false, wavSaveT=0, wavPreDone=false;
-try{ const a=JSON.parse(localStorage.getItem('cb_wavs')||'[]'); if(Array.isArray(a)) for(const p of a) if(Array.isArray(p)&&p.length===6)
-  wavSeen.set(Math.round(p[0])+'|'+p[1]+'|'+p[2]+'|'+(+p[3]).toFixed(2)+'|'+p[4]+'|'+Math.round(p[5]),p); }catch(e){}
+try{ const a=JSON.parse(localStorage.getItem('cb_wavs2')||'[]'); if(Array.isArray(a)) for(const l of a) if(Array.isArray(l)&&l.every(n=>Array.isArray(n)&&n.length===7))
+  wavSeen.set(l.map(nKey).join(';'),l); }catch(e){}
 function wavSaveSoon(){ if(wavSaveT) return; wavSaveT=setTimeout(()=>{ wavSaveT=0;
-  try{ localStorage.setItem('cb_wavs',JSON.stringify(Array.from(wavSeen.values()).slice(-400))); }catch(e){} },3000); }
+  try{ localStorage.setItem('cb_wavs2',JSON.stringify(Array.from(wavSeen.values()).slice(-300))); }catch(e){} },3000); }
 function wavPregen(){
-  if(wavPreDone) return; wavPreDone=true; const todo=Array.from(wavSeen.values()).slice(-400); let i=0;
+  if(wavPreDone) return; wavPreDone=true; const todo=Array.from(wavSeen.values()).slice(-300); let i=0;
   const step=()=>{ const t0=performance.now(); wavPre=true;
-    while(i<todo.length&&performance.now()-t0<6){ const p=todo[i++]; toneWav(p[0],p[1],p[2],p[3],p[4],p[5]); }
+    while(i<todo.length&&performance.now()-t0<6) mixWav(todo[i++]);
     wavPre=false; if(i<todo.length) setTimeout(step,20); };
   setTimeout(step,300);
 }
@@ -242,13 +249,22 @@ function playWav(url){ try{ const e=poolEl(); e._t=performance.now(); if(e.src!=
 const NZ_SR=8000; let nzBuf=null;
 function noiseBuf(a){ if(nzBuf) return nzBuf; nzBuf=a.createBuffer(1,NZ_SR,NZ_SR); const d=nzBuf.getChannelData(0); let lf=0xACE1;
   for(let i=0;i<NZ_SR;i++){ lf=(lf>>1)^(-(lf&1)&0xB400); d[i]=(lf&1)?1:-1; } return nzBuf; }
+/* Salida «compat»: los tonos que pide el motor en una misma vuelta (un efecto con capas, una secuencia de Premios) se mezclan
+   en un solo WAV y suenan con un solo <audio>. Antes cada capa iba en su <audio>: con efectos de varias notas los 8 reproductores
+   se agotaban, se robaban unos a otros y cada uno arrancaba con su propio retraso (sonidos que se amontonan y salen de golpe). */
+const BATCH_SPAN=2500; let batch=[], batchQ=false;
+function batchAdd(at,f,ms,wave,vol,flat,f2){ batch.push([at,f,ms,wave,vol,flat,f2||0]); if(!batchQ){ batchQ=true; queueMicrotask(batchFlush); } }
+function batchFlush(){
+  batchQ=false; const all=batch.sort((p,q)=>p[0]-q[0]); batch=[];
+  for(let k=0;k<all.length;){
+    const t0=all[k][0], g=[]; while(k<all.length&&all[k][0]-t0<=BATCH_SPAN){ const n=all[k++]; g.push([n[0]-t0,n[1],n[2],n[3],n[4],n[5],n[6]]); }
+    const url=mixWav(g), d=t0-performance.now();
+    if(d>8) setTimeout(()=>playWav(url),d); else playWav(url);
+  }
+}
 function tone(at,f,ms,wave,vol,flat,f2){
   f2=f2||0;
-  if(outMode==='compat'){
-    tonesOk++; const url=toneWav(f,ms,wave,vol,flat,f2), d=at-performance.now();
-    if(d>8) setTimeout(()=>playWav(url),d); else playWav(url);
-    return;
-  }
+  if(outMode==='compat'){ tonesOk++; batchAdd(at,f,ms,wave,vol,flat,f2); return; }
   const a=audio(); if(!a||a.state!=='running'){ tonesDrop++; return; } tonesOk++;
   try{
     const w=Math.max(a.currentTime,a.currentTime+(at-performance.now())/1000), d=ms/1000, g=a.createGain();
