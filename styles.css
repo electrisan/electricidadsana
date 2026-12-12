@@ -296,3 +296,11 @@ dialog::backdrop { background: rgba(6, 18, 36, .75); }
   *, *::before, *::after { animation: none !important; transition: none !important; }
   .reveal { opacity: 1; transform: none; }
 }
+
+/* Artículos */
+.article { max-width: 46rem; }
+.article h2 { font-size: clamp(1.3rem, 3.5vw, 1.7rem); margin-top: 2rem; }
+.article ol, .article ul { padding-left: 1.3rem; }
+.article li { margin-bottom: .5rem; }
+.article-cta { margin-top: 2.5rem; }
+.article-cta h2 { margin-top: 0; }
